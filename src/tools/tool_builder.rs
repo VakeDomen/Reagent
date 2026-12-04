@@ -2,7 +2,7 @@ use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
 use serde_json::Value;
 
-use crate::ToolExecutionError;
+use crate::{PostFnHook, PreFnHook, ToolExecutionError};
 
 use super::tool::{AsyncToolFn, Function, FunctionParameters, Property, Tool, ToolType};
 
@@ -68,6 +68,9 @@ pub struct ToolBuilder {
     function_properties: HashMap<String, Property>,
     function_required: Vec<String>,
     executor: Option<AsyncToolFn>,
+
+    preExecutionHook: Option<PreFnHook>,
+    postExecutionHook: Option<PostFnHook>,
 }
 
 impl std::fmt::Debug for ToolBuilder {
@@ -165,10 +168,55 @@ impl ToolBuilder {
         self
     }
 
+    /// Sets an asynchronous pre-execution hook.
+    ///
+    /// The hook receives the tool arguments and returns `(should_execute, args)`,
+    /// where `args` may be modified. Returning `false` aborts execution. Pass the
+    /// `async fn` directly:
+    ///
+    /// ```ignore
+    /// async fn pre(args: Value) -> (bool, Value) {
+    ///     (true, args)
+    /// }
+    ///
+    /// .pre_execution_hook_fn(pre)
+    /// ```
+    pub fn pre_execution_hook_fn<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = (bool, Value)> + Send + 'static,
+    {
+        let exec: PreFnHook = Arc::new(move |args: Value| Box::pin(f(args)));
+        self.preExecutionHook = Some(exec);
+        self
+    }
+
+    /// Sets an asynchronous post-execution hook.
+    ///
+    /// The hook receives the result of the execution for inspection. Pass the
+    /// `async fn` directly:
+    ///
+    /// ```ignore
+    /// async fn post(result: Result<Value, ToolExecutionError>) {
+    ///     println!("{result:?}");
+    /// }
+    ///
+    /// .post_execution_hook_fn(post)
+    /// ```
+    pub fn post_execution_hook_fn<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(Result<Value, ToolExecutionError>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let exec: PostFnHook = Arc::new(move |result| Box::pin(f(result)));
+        self.postExecutionHook = Some(exec);
+        self
+    }
+
     pub fn executor_fn<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<String, crate::ToolExecutionError>> + Send + 'static,
+        Fut: Future<Output = Result<Value, crate::ToolExecutionError>> + Send + 'static,
     {
         let exec: AsyncToolFn = Arc::new(move |v: Value| Box::pin(f(v)));
         self.executor = Some(exec);
@@ -203,6 +251,8 @@ impl ToolBuilder {
             tool_type: self.tool_type.unwrap_or(ToolType::Function),
             function,
             executor,
+            preExecutionHook: self.preExecutionHook,
+            postExecutionHook: self.postExecutionHook,
         })
     }
 }
@@ -217,7 +267,9 @@ mod tests {
 
     // A simple placeholder executor for testing definitions
     fn create_dummy_executor() -> AsyncToolFn {
-        Arc::new(|_args: Value| Box::pin(async { Ok("dummy execution".to_string()) }))
+        Arc::new(|_args: Value| {
+            Box::pin(async { Ok(Value::String("dummy execution".to_string())) })
+        })
     }
 
     #[test]
@@ -284,5 +336,74 @@ mod tests {
         assert!(tool_result.is_err());
         // Assuming you have a MissingExecutor error variant
         assert_eq!(tool_result.unwrap_err(), ToolBuilderError::MissingExecutor);
+    }
+
+    #[test]
+    fn pre_and_post_hooks_run_in_order() {
+        use serde_json::json;
+        use std::sync::Mutex;
+
+        static CALLS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+        async fn pre(mut args: Value) -> (bool, Value) {
+            CALLS.lock().unwrap().push("pre");
+            (true, args)
+        }
+
+        async fn post(_result: Result<Value, ToolExecutionError>) {
+            CALLS.lock().unwrap().push("post");
+        }
+
+        let tool = ToolBuilder::new()
+            .function_name("hooked_tool")
+            .function_description("A tool with hooks")
+            .executor_fn(|_args| async { Ok(Value::Null) })
+            .pre_execution_hook_fn(pre)
+            .post_execution_hook_fn(post)
+            .build()
+            .unwrap();
+
+        let result = futures::executor::block_on(tool.execute(json!({})));
+
+        assert!(result.is_ok());
+        assert_eq!(*CALLS.lock().unwrap(), vec!["pre", "post"]);
+    }
+
+    #[test]
+    fn pre_hook_can_abort_execution() {
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static EXECUTOR_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static POST_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        async fn deny(args: Value) -> (bool, Value) {
+            (false, args)
+        }
+
+        async fn post(_result: Result<Value, ToolExecutionError>) {
+            POST_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let tool = ToolBuilder::new()
+            .function_name("aborted_tool")
+            .function_description("A tool whose pre-hook aborts execution")
+            .executor_fn(|_args| async {
+                EXECUTOR_CALLS.fetch_add(1, Ordering::SeqCst);
+                Ok(Value::Null)
+            })
+            .pre_execution_hook_fn(deny)
+            .post_execution_hook_fn(post)
+            .build()
+            .unwrap();
+
+        let result = futures::executor::block_on(tool.execute(json!({})));
+
+        assert!(matches!(
+            result,
+            Err(crate::ToolExecutionError::ExecutionFailed(_))
+        ));
+        assert_eq!(EXECUTOR_CALLS.load(Ordering::SeqCst), 0);
+        assert_eq!(POST_CALLS.load(Ordering::SeqCst), 0);
     }
 }

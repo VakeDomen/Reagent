@@ -105,8 +105,8 @@ mod tests {
             .execute(serde_json::json!({ "name": "data-cleaning" }))
             .await
             .unwrap();
-        assert!(output.contains("name: data-cleaning"));
-        assert!(output.contains("Normalize columns."));
+        assert!(output.to_string().contains("name: data-cleaning"));
+        assert!(output.to_string().contains("Normalize columns."));
 
         fs::remove_dir_all(root).unwrap();
     }

@@ -21,7 +21,7 @@ pub fn build_read_skill_tool(skills: &[Skill]) -> Result<Tool, ToolBuilderError>
                 .find(|skill| skill.name == name)
                 .ok_or_else(|| ToolExecutionError::ToolNotFound(name.to_string()))?;
 
-            Ok(format_skill_response(skill))
+            Ok(Value::String(format_skill_response(skill)))
         })
     });
 

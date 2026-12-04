@@ -166,7 +166,7 @@ pub async fn get_mcp_tools(
                         out_result = format!("{}\n{}", out_result, content_text.text);
                     }
                 }
-                Ok(out_result.to_string())
+                Ok(Value::String(out_result))
             })
         });
 

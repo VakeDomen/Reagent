@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .map_err(|e| ToolExecutionError::ExecutionFailed(e.to_string()))?;
 
                 // return the response
-                Ok(resp.content.unwrap_or_default())
+                Ok(Value::String(resp.content.unwrap_or_default()))
             })
         })
     };

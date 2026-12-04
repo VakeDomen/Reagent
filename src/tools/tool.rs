@@ -21,10 +21,25 @@ pub enum ToolType {
 /// Accepts a JSON [`Value`] of arguments and produces a `String` result
 /// or a [`ToolExecutionError`] if execution fails.
 pub type AsyncToolFn = Arc<
-    dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<String, ToolExecutionError>> + Send>>
+    dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<Value, ToolExecutionError>> + Send>>
         + Send
         + Sync,
 >;
+
+/// A boxed future returned by a hook.
+pub type HookFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A pre-execution hook.
+///
+/// Receives the tool arguments and returns `(true, args)` to continue execution
+/// (optionally with modified arguments) or `(false, args)` to abort it.
+pub type PreFnHook = Arc<dyn Fn(Value) -> HookFuture<(bool, Value)> + Send + Sync>;
+
+/// A post-execution hook.
+///
+/// Receives the result of execution (success or failure) for inspection.
+pub type PostFnHook =
+    Arc<dyn Fn(Result<Value, ToolExecutionError>) -> HookFuture<()> + Send + Sync>;
 
 /// A placeholder function for deserialization.
 /// panic if called, indicating a logic error where a tool was
@@ -45,6 +60,12 @@ pub struct Tool {
     pub function: Function,
     #[serde(skip, default = "default_executor")]
     pub executor: AsyncToolFn,
+
+    #[serde(skip)]
+    pub preExecutionHook: Option<PreFnHook>,
+
+    #[serde(skip)]
+    pub postExecutionHook: Option<PostFnHook>,
 }
 
 impl fmt::Debug for Tool {
@@ -58,9 +79,31 @@ impl fmt::Debug for Tool {
 }
 
 impl Tool {
-    /// Convenience method to execute the tool
-    pub async fn execute(&self, args: Value) -> Result<String, ToolExecutionError> {
-        (self.executor)(args).await
+    /// Convenience method to execute the tool.
+    ///
+    /// Pre- and post-execution hooks are awaited in order. The pre-hook receives
+    /// the arguments and returns `(should_execute, args)`, allowing it to modify
+    /// the arguments. If it returns `false`, the executor is skipped and an
+    /// [`ToolExecutionError::ExecutionFailed`] is returned. The post-hook runs for
+    /// both successful and failed executions.
+    pub async fn execute(&self, mut args: Value) -> Result<Value, ToolExecutionError> {
+        if let Some(hook) = &self.preExecutionHook {
+            let (should_execute, updated_args) = (hook)(args).await;
+            args = updated_args;
+            if !should_execute {
+                return Err(ToolExecutionError::ExecutionFailed(
+                    "Execution aborted by pre-execution hook".to_string(),
+                ));
+            }
+        }
+
+        let ret = (self.executor)(args).await;
+
+        if let Some(hook) = &self.postExecutionHook {
+            (hook)(ret.clone()).await;
+        }
+
+        ret
     }
 
     /// Gets the name of the tool from its function definition.
@@ -199,11 +242,14 @@ pub async fn call_tools<I, O>(agent: &Agent<I, O>, tool_calls: &[ToolCall]) -> V
                 match tool.execute(call.function.arguments.clone()).await {
                     Ok(output) => {
                         // Matches: span.set_attribute("output.value", ...)
-                        Span::current().set_attribute("output.value", output.clone());
+                        Span::current().set_attribute("output.value", output.to_string().clone());
                         Span::current().set_attribute("otel.status_code", "OK");
 
-                        agent.notify_tool_success(output.clone()).await;
-                        Message::tool(output, call.id.clone().unwrap_or(call.function.name))
+                        agent.notify_tool_success(output.to_string().clone()).await;
+                        Message::tool(
+                            output.to_string(),
+                            call.id.clone().unwrap_or(call.function.name),
+                        )
                     }
                     Err(e) => {
                         let err_msg = e.to_string();

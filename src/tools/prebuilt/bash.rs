@@ -62,13 +62,15 @@ pub fn build_bash_tool(config: BashToolConfig) -> Result<Tool, ToolBuilderError>
             let output = match output {
                 Ok(Ok(output)) => output,
                 Ok(Err(err)) => {
-                    return Ok(format!("Failed to execute bash command.\n\nError:\n{err}"));
+                    return Ok(Value::String(format!(
+                        "Failed to execute bash command.\n\nError:\n{err}"
+                    )));
                 }
                 Err(_) => {
-                    return Ok(format!(
+                    return Ok(Value::String(format!(
                         "Bash command timed out after {} seconds.",
                         config.timeout.as_secs()
-                    ));
+                    )));
                 }
             };
 
@@ -84,9 +86,12 @@ pub fn build_bash_tool(config: BashToolConfig) -> Result<Tool, ToolBuilderError>
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "terminated by signal".to_string());
 
-            Ok(format!(
-                "Command:\n{command}\n\nExit code:\n{exit_code}\n\nStdout:\n{stdout}\n\nStderr:\n{stderr}"
-            ))
+            Ok(serde_json::json!({
+                "command": command,
+                "exit_code": exit_code,
+                "stdout": stdout,
+                "stderr": stderr,
+            }))
         })
     });
 

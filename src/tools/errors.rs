@@ -2,7 +2,7 @@
 ///
 /// These errors indicate failures in parsing arguments, actually
 /// running the tool, or locating the requested tool.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ToolExecutionError {
     /// The provided arguments could not be parsed or were invalid.
     ArgumentParsingError(String),

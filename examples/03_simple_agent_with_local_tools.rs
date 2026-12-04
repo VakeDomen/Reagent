@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     "description": "Partly cloudy"
                 }
                 "#
-                .into()) // return Ok(String) or Err(AgentError)
+                .into()) // return Ok(Value) or Err(AgentError)
             })
         })
     };
@@ -39,6 +39,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .function_description("Echos bach the input")
         .add_required_property("text", "string", "Text to echo")
         .executor_fn(echo)
+        .pre_execution_hook_fn(pre)
+        .post_execution_hook_fn(post)
         .build()?;
 
     let mut agent = AgentBuilder::default()
@@ -63,6 +65,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn echo(input: Value) -> Result<String, ToolExecutionError> {
-    Ok(input.to_string())
+async fn echo(input: Value) -> Result<Value, ToolExecutionError> {
+    Ok(input)
+}
+
+async fn pre(input: Value) -> (bool, Value) {
+    println!("Pre hook: {input:#?}");
+    (true, input)
+}
+
+async fn post(input: Result<Value, ToolExecutionError>) {
+    println!("Post hook: {input:#?}");
 }
