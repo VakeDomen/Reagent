@@ -1,13 +1,16 @@
+use futures::{pin_mut, StreamExt};
 use rmcp::schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tracing::Instrument;
 
-use crate::model::execution;
-use crate::services::llm::models::chat::ChatRequest;
+use crate::observability::{generation_span, record_error, record_response};
+use crate::services::llm::models::chat::{ChatRequest, ChatStreamChunk};
+use crate::services::llm::InferenceClient;
 use crate::{
     services::llm::{BaseRequest, ClientBuilder, ResponseFormatConfig},
-    ChatResponse, InferenceOptions, Invocation, InvocationError, Message,
-    NotificationOutputChannel, SchemaSpec, Tool,
+    ChatResponse, InferenceOptions, Invocation, InvocationError, Message, NotificationHandler,
+    NotificationOutputChannel, SchemaSpec, Token, Tool,
 };
 use crate::{Standard, Structured};
 
@@ -190,7 +193,9 @@ impl<O> Invocation<Chat, O> {
         self
     }
 
-    async fn invoke_raw(self) -> Result<ChatResponse, InvocationError> {
+    /// Send this call and return the response with its content left as the
+    /// provider sent it. Structured decoding happens in the caller.
+    async fn execute(self) -> Result<ChatResponse, InvocationError> {
         let model = self.model.ok_or(InvocationError::ModelNotDefined)?;
         let client = self.client_config.build()?;
         let schema = self
@@ -214,12 +219,70 @@ impl<O> Invocation<Chat, O> {
         };
         let notifications =
             NotificationOutputChannel::new(self.notification_channel, self.name.unwrap_or(model));
-        if request.base.stream == Some(true) {
-            execution::invoke_streaming(request, &client, notifications).await
+
+        notifications.notify_prompt_request(request.clone()).await;
+        let span = generation_span(&request);
+
+        let result = if request.base.stream == Some(true) {
+            send_streaming(&client, request, &notifications)
+                .instrument(span.clone())
+                .await
         } else {
-            execution::invoke_nonstreaming(request, &client, notifications).await
+            client.chat(request).await.map_err(InvocationError::from)
+        };
+
+        match result {
+            Ok(response) => {
+                record_response(&span, &response);
+                notifications.notify_prompt_success(response.clone()).await;
+                Ok(response)
+            }
+            Err(error) => {
+                let message = error.to_string();
+                record_error(&span, &message);
+                notifications.notify_prompt_error(message).await;
+                Err(error)
+            }
         }
     }
+}
+
+/// Drive a streaming chat call, forwarding each token as it arrives, and merge
+/// the chunks into one response.
+async fn send_streaming(
+    client: &InferenceClient,
+    request: ChatRequest,
+    notifications: &NotificationOutputChannel,
+) -> Result<ChatResponse, InvocationError> {
+    let stream = client.chat_stream(request).await?;
+    pin_mut!(stream);
+
+    let mut chunks: Vec<ChatStreamChunk> = Vec::new();
+    while let Some(next) = stream.next().await {
+        let chunk = next?;
+
+        if chunk.done {
+            chunks.push(chunk);
+            break;
+        }
+
+        if let Some(token) = chunk
+            .message
+            .as_ref()
+            .and_then(|message| message.content.as_ref())
+        {
+            notifications
+                .notify_token(Token {
+                    tag: None,
+                    value: token.clone(),
+                })
+                .await;
+        }
+
+        chunks.push(chunk);
+    }
+
+    Ok(ChatResponse::from_chunks(chunks)?)
 }
 
 impl Invocation<Chat, Standard> {
@@ -259,14 +322,14 @@ impl<T> Invocation<Chat, Structured<T>> {
 impl Invocation<Chat, Standard> {
     /// Execute this fully configured invocation once.
     pub async fn invoke(self) -> Result<ChatResponse, InvocationError> {
-        self.invoke_raw().await
+        self.execute().await
     }
 }
 
 impl<T: DeserializeOwned> Invocation<Chat, Structured<T>> {
     /// Execute this invocation and parse the assistant message content.
     pub async fn invoke(self) -> Result<ChatResponse<T>, InvocationError> {
-        let response = self.invoke_raw().await?;
+        let response = self.execute().await?;
         let message_id = response.message.id.clone();
         let encoded = serde_json::to_value(response)
             .map_err(|error| InvocationError::InvalidStructuredOutput(error.to_string()))?;

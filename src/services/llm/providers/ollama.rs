@@ -311,12 +311,3 @@ impl StructuredOuputFormat for OllamaClient {
         spec.schema.clone()
     }
 }
-
-fn extract_error_telemetry(gen_span: &Span, error_message: &str) {
-    gen_span.set_attribute("otel.status_code", "ERROR");
-    gen_span.set_attribute("error.message", error_message.to_string());
-    gen_span.set_status(opentelemetry::trace::Status::Error {
-        description: error_message.to_string().into(),
-    });
-    error!("stream ended without a final `done` chunk");
-}

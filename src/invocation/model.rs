@@ -14,10 +14,16 @@ pub struct Standard;
 #[derive(Debug, Clone, Default)]
 pub struct Structured<T>(pub(crate) PhantomData<T>);
 
-/// One passive, provider-neutral request to a [`crate::Model`].
+/// One fully configured call: a request payload, the endpoint it goes to, and the
+/// output type the response is decoded into.
 ///
-/// An invocation contains only data for a single call. It does not own a client,
-/// model identifier, conversation history, or any state that can survive the call.
+/// `R` is the request payload, such as `Chat` or `Embedding`. `O` is the output
+/// marker, either [`Standard`] for text content or [`Structured`] for content
+/// parsed into a type.
+///
+/// An invocation owns the model id and the client configuration for that single
+/// call. It holds no client instance and no conversation history, and invoking it
+/// consumes it, so nothing about a call outlives the call.
 #[derive(Debug, Clone)]
 pub struct Invocation<R, O = Standard> {
     _output: PhantomData<O>,
