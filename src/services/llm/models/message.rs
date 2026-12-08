@@ -1,4 +1,4 @@
-use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -100,6 +100,47 @@ impl Message {
     }
 }
 
+impl Message {
+    /// Decode the content as JSON into `T` and keep every other field.
+    ///
+    /// Providers send structured content as a JSON string, so the content is
+    /// parsed as JSON first. If that fails the content is used as the value
+    /// itself, which keeps `Message<String>` and `Message<Value>` working when
+    /// the content is already the value.
+    pub fn into_typed<T: DeserializeOwned>(self) -> Result<Message<T>, serde_json::Error> {
+        let Message {
+            id,
+            role,
+            content,
+            thinking,
+            images,
+            tool_calls,
+            tool_call_id,
+        } = self;
+
+        let content = match content {
+            Some(text) => match serde_json::from_str::<T>(text.trim()) {
+                Ok(parsed) => Some(parsed),
+                Err(parse_error) => Some(
+                    serde_json::from_value::<T>(Value::String(text.clone()))
+                        .map_err(|_| parse_error)?,
+                ),
+            },
+            None => None,
+        };
+
+        Ok(Message {
+            id,
+            role,
+            content,
+            thinking,
+            images,
+            tool_calls,
+            tool_call_id,
+        })
+    }
+}
+
 fn new_uuid() -> String {
     Uuid::new_v4().to_string()
 }
@@ -127,5 +168,64 @@ mod tests {
             serde_json::from_str(r#"{"role":"assistant","content":"hello"}"#).unwrap();
 
         assert_eq!(message.content.as_deref(), Some("hello"));
+    }
+}
+
+#[cfg(test)]
+mod into_typed_tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Entity {
+        name: String,
+    }
+
+    #[test]
+    fn into_typed_decodes_json_content_and_keeps_metadata() {
+        let message = Message::assistant(r#"{"name":"Ada"}"#);
+        let id = message.id.clone();
+
+        let typed = message.into_typed::<Entity>().unwrap();
+
+        assert_eq!(typed.content, Some(Entity { name: "Ada".into() }));
+        assert_eq!(typed.id, id);
+        assert_eq!(typed.role, Role::Assistant);
+    }
+
+    #[test]
+    fn into_typed_decodes_json_values_instead_of_returning_the_raw_string() {
+        let typed = Message::assistant(r#"{"name":"Ada"}"#)
+            .into_typed::<Value>()
+            .unwrap();
+
+        assert_eq!(typed.content, Some(serde_json::json!({ "name": "Ada" })));
+    }
+
+    #[test]
+    fn into_typed_keeps_plain_text_for_string_output() {
+        let typed = Message::assistant("plain text")
+            .into_typed::<String>()
+            .unwrap();
+
+        assert_eq!(typed.content.as_deref(), Some("plain text"));
+    }
+
+    #[test]
+    fn into_typed_reports_a_parse_error_for_broken_json() {
+        let error = Message::assistant("not json")
+            .into_typed::<Entity>()
+            .unwrap_err();
+
+        assert!(error.is_syntax() || error.is_data());
+    }
+
+    #[test]
+    fn into_typed_keeps_missing_content_missing() {
+        let mut message = Message::assistant("x");
+        message.content = None;
+
+        let typed = message.into_typed::<Entity>().unwrap();
+
+        assert!(typed.content.is_none());
     }
 }

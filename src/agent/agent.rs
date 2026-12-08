@@ -335,13 +335,10 @@ where
 {
     pub async fn invoke(&mut self, prompt: impl Into<String>) -> Result<Message<T>, AgentError> {
         let message = self.invoke_text(prompt).await?;
-        let id = message.id.clone();
-        let encoded = serde_json::to_value(message)
-            .map_err(|error| AgentError::Runtime(error.to_string()))?;
-        let mut message: Message<T> =
-            serde_json::from_value(encoded).map_err(AgentError::Deserialization)?;
-        message.id = id;
-        Ok(message)
+
+        message
+            .into_typed::<T>()
+            .map_err(AgentError::Deserialization)
     }
 }
 
@@ -367,13 +364,10 @@ where
     {
         let prompt = self.compile_template(data).await?;
         let message = self.invoke_text(prompt).await?;
-        let id = message.id.clone();
-        let encoded = serde_json::to_value(message)
-            .map_err(|error| AgentError::Runtime(error.to_string()))?;
-        let mut message: Message<T> =
-            serde_json::from_value(encoded).map_err(AgentError::Deserialization)?;
-        message.id = id;
-        Ok(message)
+
+        message
+            .into_typed::<T>()
+            .map_err(AgentError::Deserialization)
     }
 }
 

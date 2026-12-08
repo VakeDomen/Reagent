@@ -68,6 +68,27 @@ pub struct ChatStreamChunk {
 }
 
 impl ChatResponse {
+    /// Decode the message content as JSON into `T`, keeping every other field.
+    pub fn into_typed<T: serde::de::DeserializeOwned>(
+        self,
+    ) -> Result<ChatResponse<T>, serde_json::Error> {
+        let message = self.message.into_typed::<T>()?;
+
+        Ok(ChatResponse {
+            model: self.model,
+            created_at: self.created_at,
+            message,
+            done: self.done,
+            done_reason: self.done_reason,
+            total_duration: self.total_duration,
+            load_duration: self.load_duration,
+            prompt_eval_count: self.prompt_eval_count,
+            prompt_eval_duration: self.prompt_eval_duration,
+            eval_count: self.eval_count,
+            eval_duration: self.eval_duration,
+        })
+    }
+
     /// Merge streamed chunks into the single response they describe.
     ///
     /// Content from each chunk is concatenated, tool calls are collected, and
